@@ -114,19 +114,31 @@ enum Shape {
         // not part of swift-fuzz's public API.
         @_spi(Generated) import Fuzzing
 
-        @_cdecl("swift_fuzz_initialize")
-        func swift_fuzz_initialize() {
+        /// Registers the targets, once. A global `let` runs its initialiser the
+        /// first time it is read and never again.
+        private let registered: Void = {
             // Touching `fuzzTargets` is what forces the lazy global to initialise,
             // which is what actually registers the targets.
             fuzzTargets()
             FuzzRunner.initialize()
+        }()
+
+        // Public, because a build that hides internal symbols (swiftbuild in
+        // release) otherwise leaves the shim with nothing to link against.
+        @_cdecl("swift_fuzz_initialize")
+        public func swift_fuzz_initialize() {
+            registered
         }
 
         @_cdecl("swift_fuzz_run")
-        func swift_fuzz_run(_ data: UnsafeRawPointer?, _ size: Int) -> CInt {
+        public func swift_fuzz_run(_ data: UnsafeRawPointer?, _ size: Int) -> CInt {
+            // libFuzzer finds LLVMFuzzerInitialize by name at run time, and does
+            // not find it when the shim's symbols are hidden or stripped. The
+            // first input then registers the targets instead.
+            registered
             // `unsafe` so this compiles without warnings in packages that enable
             // .strictMemorySafety(). It is accepted either way.
-            unsafe FuzzRunner.run(data, size)
+            return unsafe FuzzRunner.run(data, size)
         }
 
         """
@@ -139,23 +151,35 @@ enum Shape {
         // not part of swift-fuzz's public API.
         @_spi(Generated) import Fuzzing
 
-        @_cdecl("LLVMFuzzerInitialize")
-        func LLVMFuzzerInitialize(
-            _ argc: UnsafeMutablePointer<CInt>?,
-            _ argv: UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?>?
-        ) -> CInt {
+        /// Registers the targets, once. A global `let` runs its initialiser the
+        /// first time it is read and never again.
+        private let registered: Void = {
             // Touching `fuzzTargets` is what forces the lazy global to initialise,
             // which is what actually registers the targets.
             fuzzTargets()
             FuzzRunner.initialize()
+        }()
+
+        // Public, so a release build exports it: libFuzzer looks this up by name
+        // when the process starts.
+        @_cdecl("LLVMFuzzerInitialize")
+        public func LLVMFuzzerInitialize(
+            _ argc: UnsafeMutablePointer<CInt>?,
+            _ argv: UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?>?
+        ) -> CInt {
+            registered
             return 0
         }
 
         @_cdecl("LLVMFuzzerTestOneInput")
         func LLVMFuzzerTestOneInput(_ data: UnsafeRawPointer?, _ size: Int) -> CInt {
+            // libFuzzer finds LLVMFuzzerInitialize by name at run time, and does
+            // not find it in a release build, where the symbol is not exported.
+            // The first input then registers the targets instead.
+            registered
             // `unsafe` so this compiles without warnings in packages that enable
             // .strictMemorySafety(). It is accepted either way.
-            unsafe FuzzRunner.run(data, size)
+            return unsafe FuzzRunner.run(data, size)
         }
 
         """

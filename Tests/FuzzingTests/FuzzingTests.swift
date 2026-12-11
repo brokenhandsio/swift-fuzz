@@ -156,6 +156,37 @@ struct GeneratedSourceTests {
         #expect(Self.plugin.components(separatedBy: "FuzzRunner.initialize()").count - 1 == 2)
         #expect(Self.plugin.components(separatedBy: "FuzzRunner.run(data, size)").count - 1 == 2)
     }
+
+    @Test("Both templates register targets on first use")
+    func bothTemplatesRegisterOnFirstUse() {
+        // libFuzzer looks `LLVMFuzzerInitialize` up by name and carries on
+        // without it when the lookup fails, which is what happens when a
+        // release build does not export it. The first input then has to be able
+        // to register the targets. One lazy global per template, read by both
+        // of that template's entry points.
+        #expect(Self.plugin.components(separatedBy: "private let registered: Void").count - 1 == 2)
+        let reads = Self.plugin.split(separator: "\n").filter {
+            $0.trimmingCharacters(in: .whitespaces) == "registered"
+        }
+        #expect(reads.count == 4)
+    }
+
+    @Test("Entry points that another module or libFuzzer looks up are public")
+    func lookedUpEntryPointsArePublic() {
+        // A release build under Swift 6.4's default build system keeps an
+        // internal `@_cdecl` function out of reach. The C shim then fails to
+        // link against the paired pair, and libFuzzer cannot find the
+        // standalone initializer.
+        for symbol in ["swift_fuzz_initialize", "swift_fuzz_run", "LLVMFuzzerInitialize"] {
+            #expect(Self.plugin.contains("public func \(symbol)("), "\(symbol) is not public")
+        }
+    }
+
+    @Test("The C shim keeps LLVMFuzzerInitialize where libFuzzer can find it")
+    func shimExportsInitializer() {
+        // Neither attribute is enough alone in a release build on macOS.
+        #expect(Self.shim.contains(#"__attribute__((used, visibility("default")))"#))
+    }
 }
 
 /// The fuzz body is `@Sendable`, so tests observe it through a reference rather

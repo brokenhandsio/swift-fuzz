@@ -30,6 +30,10 @@ enum Scaffold {
         int swift_fuzz_run(const uint8_t *data, size_t size);
         void swift_fuzz_initialize(void);
 
+        /* libFuzzer looks this up by name when the process starts. A release build
+         * hides or strips it without both attributes, and the targets are then only
+         * registered when the first input arrives. */
+        __attribute__((used, visibility("default")))
         int LLVMFuzzerInitialize(int *argc, char ***argv) {
           (void)argc;
           (void)argv;

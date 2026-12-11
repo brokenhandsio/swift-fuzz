@@ -26,6 +26,11 @@ test -n "$artifact"
 expect_failure reproduce.log 'Fatal error: planted bug' BuggyParse --reproduce "$artifact"
 expect_failure replay-crash.log 'Fatal error: planted bug' BuggyParse --replay
 
+# A release build is where the build systems differ in which symbols they
+# export. The entry points still have to link, and libFuzzer still has to reach
+# the registered target. The asynchronous targets below cover Paired only.
+expect_failure release-replay.log 'Fatal error: planted bug' BuggyParse --release --replay
+
 # Force a shrinkable input so this tests replacement even when the first
 # discovered input already had the minimum size.
 padded="$artifact.padded-$$"
