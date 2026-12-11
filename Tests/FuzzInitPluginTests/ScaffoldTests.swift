@@ -36,6 +36,13 @@ struct ScaffoldTests {
         #expect(!Scaffold.shim.contains("int main("))
     }
 
+    @Test("The scaffolded shim keeps LLVMFuzzerInitialize where libFuzzer can find it")
+    func shimExportsInitializer() {
+        // libFuzzer looks the function up by name at run time. A release build
+        // on macOS hides or strips it unless it carries both attributes.
+        #expect(Scaffold.shim.contains(#"__attribute__((used, visibility("default")))"#))
+    }
+
     @Test("The harness stub names the target and declares fuzzTargets")
     func harnessStub() {
         let harness = Scaffold.harness(target: "JSONParsing")
