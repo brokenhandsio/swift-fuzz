@@ -16,3 +16,6 @@ Examples/**/fuzz-*.log
 
 # Generated integration used by the container validation fixture.
 Examples/OSSFuzzValidation/OSSFuzz/
+
+# Local working notes, not part of the package.
+/FINDINGS.md

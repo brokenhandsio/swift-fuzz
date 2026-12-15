@@ -285,6 +285,98 @@ jobs:
           name: macos-fuzz-logs
           path: Examples/BuggyLibrary/Fuzzing/*.log
 
+  # Swift 6.4 builds with swiftbuild by default, and on macOS that changes which
+  # symbols a release build exports and which targets receive the flags the fuzz
+  # command passes. 1.0.0 failed here in four ways that no other job could see:
+  # the paired shape did not link in release, the standalone shape registered
+  # nothing in release, a macro anywhere in the package graph did not link, and
+  # autoreleased objects were never freed.
+  macos-fuzz-swift-6-4:
+    name: macOS fuzzing with Swift 6.4
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the Swift 6.4.3 toolchain
+        run: |
+          curl --fail --location --retry 3 \
+            https://download.swift.org/swiftly/darwin/swiftly-1.2.0.pkg \
+            --output "$RUNNER_TEMP/swiftly.pkg"
+          installer -pkg "$RUNNER_TEMP/swiftly.pkg" -target CurrentUserHomeDirectory
+          swiftly_binary="$HOME/.swiftly/bin/swiftly"
+          "$swiftly_binary" init --no-modify-profile --skip-install --assume-yes
+          "$swiftly_binary" install 6.4.3 --use --assume-yes
+          swift_toolchain=$("$swiftly_binary" use --print-location)
+          echo "$swift_toolchain/usr/bin" >> "$GITHUB_PATH"
+          swift_toolchain_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$swift_toolchain/Info.plist")
+          echo "TOOLCHAINS=$swift_toolchain_id" >> "$GITHUB_ENV"
+          "$swift_toolchain/usr/bin/swift" --version
+      - name: Build and replay the README getting-started example
+        run: swift Scripts/check-readme.swift --run
+      - name: Paired shape, debug and release
+        working-directory: Examples/BuggyLibrary/Fuzzing
+        run: |
+          mkdir -p Corpus/BuggyParse
+          printf FUZZ > Corpus/BuggyParse/mac-probe
+          if swift package --disable-sandbox --allow-writing-to-package-directory \
+              fuzz BuggyParse --replay > fuzz.log 2>&1; then
+            echo "::error::expected the planted crash"
+            exit 1
+          fi
+          grep -q "Fatal error: planted bug" fuzz.log
+          rm Corpus/BuggyParse/mac-probe
+          bash "$GITHUB_WORKSPACE/Scripts/check-runtime.sh" Paired
+      - name: Standalone shape, debug and release
+        working-directory: Examples/StandaloneFuzzing
+        run: |
+          mkdir -p Corpus/BuggyParse
+          printf FUZZ > Corpus/BuggyParse/mac-probe
+          if swift package --disable-sandbox --allow-writing-to-package-directory \
+              fuzz BuggyParse --replay > fuzz.log 2>&1; then
+            echo "::error::expected the planted crash"
+            exit 1
+          fi
+          grep -q "Fatal error: planted bug" fuzz.log
+          rm Corpus/BuggyParse/mac-probe
+          bash "$GITHUB_WORKSPACE/Scripts/check-runtime.sh" Standalone
+      # libFuzzer looks LLVMFuzzerInitialize up by name when the process starts.
+      # When it does not find it the first input registers the targets instead,
+      # which works, but only after libFuzzer has printed its start-up lines.
+      - name: libFuzzer must find the initializer in a release build
+        run: |
+          for example in BuggyLibrary/Fuzzing StandaloneFuzzing; do
+            cd "$GITHUB_WORKSPACE/Examples/$example"
+            swift package --disable-sandbox --allow-writing-to-package-directory \
+              fuzz --list --release > list-release.log 2>&1
+            grep -qE "^  BuggyParse$" list-release.log \
+              || { echo "::error::$example: --list --release omitted BuggyParse"; exit 1; }
+            if grep -q "^INFO: " list-release.log; then
+              echo "::error::$example: libFuzzer started before the targets were registered"
+              exit 1
+            fi
+          done
+      - name: A macro in the package graph must still link
+        working-directory: Examples/RegressionValidation
+        run: |
+          swift package --disable-sandbox --allow-writing-to-package-directory \
+            fuzz MacroInGraph -runs=1000 > macro-debug.log 2>&1
+          swift package --disable-sandbox --allow-writing-to-package-directory \
+            fuzz MacroInGraph --release -runs=1000 > macro-release.log 2>&1
+      # Each input autoreleases one object and traps if the previous input's is
+      # still alive, which it is unless a pool is drained around every input.
+      - name: Autoreleased objects must be freed between inputs
+        working-directory: Examples/RegressionValidation
+        run: |
+          swift package --disable-sandbox --allow-writing-to-package-directory \
+            fuzz Autorelease -runs=1000 > autorelease.log 2>&1
+          grep -q "Done 1000 runs" autorelease.log
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-fuzz-swift-6-4-logs
+          path: Examples/**/*.log
+
   # The standalone shape cannot work on 6.3.x. It must say so, rather than
   # failing with an undefined-symbol link error nobody can act on.
   guard:

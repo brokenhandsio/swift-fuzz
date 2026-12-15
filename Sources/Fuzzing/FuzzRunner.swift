@@ -3,6 +3,9 @@ import Darwin
 #else
 import Glibc
 #endif
+#if canImport(ObjectiveC)
+import ObjectiveC
+#endif
 
 /// The registry the generated entry point talks to.
 ///
@@ -57,7 +60,7 @@ import Glibc
 
             If the body is simply slow, raise the limit:
                 FUZZ_ASYNC_TIMEOUT=300 swift package fuzz <target>
-            """)
+            """, savingInput: true)
     }
 
     /// Registers a target. Called by ``FuzzTarget/init(_:_:)``.
@@ -83,9 +86,10 @@ import Glibc
     /// name selects that target. This lets OSS-Fuzz run each exported binary
     /// directly. Otherwise a sole registration is used.
     ///
-    /// - Note: Called from `LLVMFuzzerInitialize`. Terminates the process with
-    ///   an explanatory message if selection is ambiguous or impossible; there
-    ///   is no useful way to continue.
+    /// - Note: Called once, from `LLVMFuzzerInitialize` or, when libFuzzer does
+    ///   not find that function, from the first input. Terminates the process
+    ///   with an explanatory message if selection is ambiguous or impossible;
+    ///   there is no useful way to continue.
     @_spi(Generated) public static func initialize() {
         // Asked by `swift package fuzz` to discover what this executable
         // registers. The registry is the only source of truth for that — the
@@ -93,7 +97,10 @@ import Glibc
         // without asking. Printed one per line, then exit before fuzzing starts.
         if environmentValue("FUZZ_LIST_TARGETS") != nil {
             FileHandle.standardOutput.write(registeredNames.joined(separator: "\n") + "\n")
-            exit(0)
+            // `_exit`, not `exit`: this can now run inside libFuzzer's callback,
+            // where `exit` is reported as "fuzz target exited" with a failing
+            // status. Nothing is buffered, so there is nothing to flush.
+            _exit(0)
         }
 
         guard !registered.isEmpty else {
@@ -165,7 +172,17 @@ import Glibc
         // The one genuinely unsafe step: libFuzzer guarantees `data` is valid for
         // `size` bytes for the duration of this call, and the buffer never escapes
         // it. A zero-length input still yields a valid (null-base, count 0) buffer.
+        #if canImport(ObjectiveC)
+        // Foundation, and anything else bridged to Objective-C, autoreleases
+        // objects. libFuzzer's thread never returns to a run loop, so without
+        // a pool here they are all kept until libFuzzer reports the growth as
+        // an out-of-memory finding.
+        autoreleasepool {
+            unsafe selected(UnsafeRawBufferPointer(start: data, count: size))
+        }
+        #else
         unsafe selected(UnsafeRawBufferPointer(start: data, count: size))
+        #endif
         return 0
     }
 
@@ -178,11 +195,19 @@ import Glibc
         return value.isEmpty ? nil : value
     }
 
-    static func fail(_ message: String) -> Never {
+    /// - Parameter savingInput: Whether libFuzzer should keep the input being
+    ///   run. True only when the input is the reason for stopping.
+    static func fail(_ message: String, savingInput: Bool = false) -> Never {
         // Written straight to stderr: this runs inside libFuzzer's process and
         // must be legible next to its own output.
         FileHandle.standardError.write("swift-fuzz: \(message)\n")
-        exit(1)
+        // `exit` runs libFuzzer's exit handler, which reports "fuzz target
+        // exited" and saves the current input as a crash. A start-up failure
+        // can happen inside libFuzzer's callback, where that would file an
+        // empty input as a finding, so it leaves with `_exit`. The message
+        // above is written unbuffered, so nothing is lost.
+        if savingInput { exit(1) }
+        _exit(1)
     }
 }
 

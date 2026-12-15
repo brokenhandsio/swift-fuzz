@@ -109,12 +109,12 @@ struct FuzzCommandPlugin: CommandPlugin {
             "-parse-as-library",
             "-g",
         ]
-        #if os(macOS)
-        // libFuzzer looks up this optional hook dynamically on Darwin. Keep it
-        // when release linking strips unreferenced symbols, or discovery and
-        // input dispatch run without registering any targets.
-        parameters.otherLinkerFlags = ["-u", "_LLVMFuzzerInitialize"]
-        #endif
+        // No linker flags. `-u _LLVMFuzzerInitialize` used to be passed here to
+        // keep the hook through a release link, but SwiftPM's swiftbuild backend
+        // applies these flags to host tools as well, and a macro in the graph
+        // then fails to link because it has no such symbol. The generated entry
+        // point registers targets on the first input instead, so nothing
+        // depends on the hook surviving.
 
         let result = try packageManager.build(.product(target), parameters: parameters)
 
